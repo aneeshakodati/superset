@@ -1,0 +1,45 @@
+name: Devin Dependabot Fix
+
+# Trigger: a CI workflow finishes. We act only when CI FAILED on a `dependabot/*`
+# branch — i.e. Dependabot proposed a bump and it broke the build. That failure is
+# the real, recurring event where an autonomous fix is worth a paid Devin session.
+#
+# Why `workflow_run` and not `pull_request`: Actions triggered directly by a
+# Dependabot PR run with a READ-ONLY token and NO access to secrets. `workflow_run`
+# runs in the trusted base-branch context, so `secrets.DEVIN_API_KEY` is available.
+#
+# `workflows:` must match the `name:` field of this repo's PR CI workflows.
+on:
+  workflow_run:
+    workflows:
+      - "Python-Unit"
+      - "Python-Integration"
+      - "Frontend Build CI (unit tests, linting & sanity checks)"
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: write # comment on + label the Dependabot PR
+
+jobs:
+  fix:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dispatch failing Dependabot PR to Devin
+        env:
+          DEVIN_API_KEY: ${{ secrets.DEVIN_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEVIN_API_BASE: https://api.devin.ai/v1
+          IN_PROGRESS_LABEL: "devin:in-progress"
+          MAX_CONCURRENT: "3"
+          MAX_ATTEMPTS: "2"
+        run: python .github/devin/fix_dependabot_pr.py

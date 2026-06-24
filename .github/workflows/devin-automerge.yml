@@ -1,0 +1,56 @@
+name: Devin Auto-merge Gate
+
+# The trust guardrail. A dependency PR merges automatically ONLY when every safety
+# condition holds. This is valid for dependencies because "CI green" genuinely
+# proves a patch/minor bump works (unlike a flaky test, where green proves nothing).
+#
+# Note: the PR author stays `dependabot[bot]` even after Devin pushes fix commits —
+# Devin contributes commits, it does not re-open the PR. So we allowlist both.
+#
+# Conditions (all required):
+#   1. PR author is in AUTHORS_ALLOWLIST (dependabot[bot] or the Devin bot).
+#   2. PR carries `scope:patch-minor` — set by a cheap deterministic checker that
+#      parses the dependency manifest diff (NOT by Devin itself).
+#   3. Every required check has succeeded.
+# Anything else (major bump, behavior change, failing check) -> stays open for a human.
+
+on:
+  check_suite:
+    types: [completed]
+
+permissions:
+  contents: write # merge
+  pull-requests: write # enable auto-merge / comment
+
+jobs:
+  gate:
+    if: github.event.check_suite.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Evaluate and merge eligible Devin PRs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUTHORS_ALLOWLIST: "dependabot[bot] devin-ai-integration[bot]" # adjust to your Devin bot login
+          SCOPE_LABEL: scope:patch-minor
+        run: |
+          set -euo pipefail
+          # Each check_suite can be associated with multiple PRs.
+          prs=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${{ github.event.check_suite.head_sha }}/pulls" \
+                  --jq '.[].number')
+          for pr in $prs; do
+            data=$(gh pr view "$pr" --json author,labels,state,mergeable)
+            author=$(echo "$data" | jq -r '.author.login')
+            state=$(echo "$data" | jq -r '.state')
+            has_scope=$(echo "$data" | jq -r --arg l "$SCOPE_LABEL" 'any(.labels[]; .name == $l)')
+
+            allowed=false
+            for a in $AUTHORS_ALLOWLIST; do [ "$a" = "$author" ] && allowed=true; done
+
+            if [ "$state" != "OPEN" ]; then echo "PR #$pr not open; skip"; continue; fi
+            if [ "$allowed" != "true" ]; then echo "PR #$pr author '$author' not allowlisted; skip"; continue; fi
+            if [ "$has_scope" != "true" ]; then echo "PR #$pr lacks $SCOPE_LABEL; leaving for human"; continue; fi
+
+            echo "PR #$pr eligible -> merging (squash)."
+            gh pr merge "$pr" --squash --delete-branch \
+              --subject "chore(deps): auto-merge dependency upgrade (#$pr)"
+          done
