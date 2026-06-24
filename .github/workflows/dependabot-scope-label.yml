@@ -1,0 +1,44 @@
+name: Dependabot Scope Label
+
+# Closes the loop for auto-merge. Applies `scope:patch-minor` to a Dependabot PR
+# ONLY when the bump is patch or minor, using Dependabot's own structured metadata
+# (not a hand-rolled diff parse). This label is the gate the Devin auto-merge
+# workflow requires — so the scope decision is made HERE, deterministically, and is
+# never self-certified by Devin.
+#
+# Note: Dependabot-triggered `pull_request` runs use a read-only token by default.
+# Labeling needs `pull-requests: write`; ensure the repo's Dependabot/Actions
+# settings permit it (Settings → Code security / Actions).
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  label:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@v2
+
+      - name: Apply or clear scope:patch-minor
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+        run: |
+          set -euo pipefail
+          echo "Dependabot update-type: ${UPDATE_TYPE:-unknown}"
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch|version-update:semver-minor)
+              gh pr edit "$PR" --add-label "scope:patch-minor"
+              echo "labeled PR #$PR as scope:patch-minor" ;;
+            *)
+              gh pr edit "$PR" --remove-label "scope:patch-minor" 2>/dev/null || true
+              echo "PR #$PR is '${UPDATE_TYPE:-unknown}' (major/unknown) -> out of scope; left for a human" ;;
+          esac
